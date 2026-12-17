@@ -7,9 +7,12 @@ import argparse
 import base64
 import hashlib
 import json
+import os
+import tempfile
 import time
 import uuid
 import zlib
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -20,6 +23,7 @@ from PIL import Image
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_FRAME_DELAY = 0.15
 DEFAULT_LANES = 1
+DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
 COMPRESSION_LEVEL = 1
 QR_BORDER = 4
 READ_BLOCK_SIZE = 1024 * 1024
@@ -68,27 +72,44 @@ def make_transfer_frames(
     return manifest, file_id, frames, original_hash
 
 
-def qr_image(payload: str, box_size: int = 8) -> Image.Image:
+def qr_version_for(payload: str) -> int:
+    """Calculate the required QR version once instead of fitting every frame."""
     qr = qrcode.QRCode(
         version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_L,
+        border=QR_BORDER,
+    )
+    qr.add_data(payload, optimize=0)
+    qr.make(fit=True)
+    return qr.version
+
+
+def _qr_image(payload: str, version: int, box_size: int) -> Image.Image:
+    qr = qrcode.QRCode(
+        version=version,
         error_correction=qrcode.constants.ERROR_CORRECT_L,
         box_size=box_size,
         border=QR_BORDER,
     )
     qr.add_data(payload, optimize=0)
-    qr.make(fit=True)
+    qr.make(fit=False)
     return qr.make_image(fill_color="black", back_color="white").convert("RGB")
 
 
-def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
-    """Render one displayed image containing one, two, or four QR codes."""
+def _render_group_file(task: tuple[tuple[str, ...], int, int, str]) -> float:
+    """Worker: render one display image and write it to the temporary PNG cache."""
+    payloads, lanes, version, output_path = task
+    started = time.perf_counter()
+
     if len(payloads) == 1:
-        canvas = qr_image(payloads[0], box_size=8)
+        canvas = _qr_image(payloads[0], version, box_size=8)
     elif lanes == 2:
         cell = 800
         canvas = Image.new("RGB", (cell * 2, cell), "white")
         for lane, payload in enumerate(payloads):
-            qr = qr_image(payload, box_size=4).resize((cell, cell), Image.Resampling.NEAREST)
+            qr = _qr_image(payload, version, box_size=4).resize(
+                (cell, cell), Image.Resampling.NEAREST
+            )
             canvas.paste(qr, (lane * cell, 0))
     else:
         cell = 520
@@ -96,19 +117,29 @@ def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
         for lane, payload in enumerate(payloads):
             x = (lane % 2) * cell
             y = (lane // 2) * cell
-            qr = qr_image(payload, box_size=3).resize((cell, cell), Image.Resampling.NEAREST)
+            qr = _qr_image(payload, version, box_size=3).resize(
+                (cell, cell), Image.Resampling.NEAREST
+            )
             canvas.paste(qr, (x, y))
-    return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+
+    canvas.save(output_path, format="PNG", optimize=False)
+    return time.perf_counter() - started
 
 
 def run_sender(
-    path: Path, chunk_size: int, delay: float, repeat: bool, lanes: int
+    path: Path, chunk_size: int, delay: float, repeat: bool,
+    lanes: int, workers: int,
 ) -> None:
     preparation_start = time.perf_counter()
     manifest, file_id, frames, original_hash = make_transfer_frames(path, chunk_size)
     encoding_done = time.perf_counter()
 
     groups = [frames[i:i + lanes] for i in range(0, len(frames), lanes)]
+    # All normal data frames have the same payload length. Use the longest frame
+    # to determine one QR version, then reuse it for every data QR.
+    data_version = qr_version_for(max(frames, key=len))
+    manifest_version = qr_version_for(manifest)
+
     print(f"File: {path.name}")
     print(f"Size: {path.stat().st_size:,} bytes")
     print(f"SHA-256: {original_hash}")
@@ -117,54 +148,62 @@ def run_sender(
     print(f"QR mode: {lanes} lane(s) | Up to {chunk_size:,} Base64 characters per QR")
     print(f"Compression: zlib level {COMPRESSION_LEVEL} (fast mode)")
     print(f"File read + hash + compression + framing: {encoding_done - preparation_start:.2f}s")
-    print(f"Requested hold time: {delay:.2f}s per image")
-    print("Progressive mode: displaying the manifest now; QR images are rendered as needed.")
-    print("Press Q or ESC to stop. Default repeats the sequence to recover missed frames.")
+    print(f"QR rendering workers: {workers}")
+    print("Rendering all QR images before starting playback...")
 
-    # Render only the manifest before opening the window. Data QR images are generated
-    # just before their first display, so a large transfer starts without a full pre-render.
-    manifest_image = render_qr_group([manifest], lanes)
-    cache: list[np.ndarray | None] = [None] * len(groups)
-    window = "Optical File Transfer"
-    image_number = 0
-    wait_ms = max(1, int(delay * 1000))
-    displayed_groups = 0
+    render_start = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="optqr-cache-") as cache_dir:
+        cache_path = Path(cache_dir)
+        manifest_path = cache_path / "manifest.png"
+        _render_group_file(((manifest,), 1, manifest_version, str(manifest_path)))
 
-    try:
-        while True:
-            cv2.imshow(window, manifest_image)
-            image_number += 1
-            cv2.setWindowTitle(window, f"Optical sender | manifest | image {image_number}")
-            key = cv2.waitKey(wait_ms) & 0xFF
-            if key in (ord("q"), 27):
-                break
+        tasks = (
+            (tuple(group), lanes, data_version, str(cache_path / f"frame-{i:08d}.png"))
+            for i, group in enumerate(groups)
+        )
+        completed = 0
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for _elapsed in pool.map(_render_group_file, tasks, chunksize=8):
+                completed += 1
+                if completed % 250 == 0 or completed == len(groups):
+                    print(f"Rendered {completed:,}/{len(groups):,} display images...", flush=True)
 
-            for group_index, group in enumerate(groups):
-                if cache[group_index] is None:
-                    render_start = time.perf_counter()
-                    cache[group_index] = render_qr_group(group, lanes)
-                    render_elapsed = time.perf_counter() - render_start
-                    if group_index == 0:
-                        print(f"First data QR rendered in {render_elapsed:.2f}s; transfer is running.")
-                group_image = cache[group_index]
-                cv2.imshow(window, group_image)
+        render_elapsed = time.perf_counter() - render_start
+        print(f"QR rendering complete: {len(groups):,} data images in {render_elapsed:.2f}s")
+        print("Starting playback. All frames are cached; repeats do not render again.")
+        print("Press Q or ESC to stop. Default repeats the sequence to recover missed frames.")
+
+        window = "Optical File Transfer"
+        image_number = 0
+        wait_ms = max(1, int(delay * 1000))
+        try:
+            while True:
+                manifest_image = cv2.imread(str(manifest_path))
+                cv2.imshow(window, manifest_image)
                 image_number += 1
-                displayed_groups += 1
-                cv2.setWindowTitle(
-                    window,
-                    f"Optical sender | group {group_index + 1}/{len(groups)} | image {image_number}",
-                )
+                cv2.setWindowTitle(window, f"Optical sender | manifest | image {image_number}")
                 key = cv2.waitKey(wait_ms) & 0xFF
                 if key in (ord("q"), 27):
-                    return
+                    break
 
-            if not repeat:
-                break
-        cv2.waitKey(500)
-    finally:
-        cv2.destroyAllWindows()
-        rendered_count = sum(item is not None for item in cache)
-        print(f"QR groups rendered and cached: {rendered_count:,}/{len(groups):,}")
+                for group_index in range(len(groups)):
+                    image_path = cache_path / f"frame-{group_index:08d}.png"
+                    frame_image = cv2.imread(str(image_path))
+                    cv2.imshow(window, frame_image)
+                    image_number += 1
+                    cv2.setWindowTitle(
+                        window,
+                        f"Optical sender | group {group_index + 1}/{len(groups)} | image {image_number}",
+                    )
+                    key = cv2.waitKey(wait_ms) & 0xFF
+                    if key in (ord("q"), 27):
+                        return
+
+                if not repeat:
+                    break
+            cv2.waitKey(500)
+        finally:
+            cv2.destroyAllWindows()
 
 
 def main() -> None:
@@ -185,6 +224,10 @@ def main() -> None:
         help="QR codes per image: 1, 2, or 4 (default: 1)",
     )
     parser.add_argument(
+        "--workers", type=int, default=DEFAULT_WORKERS,
+        help=f"Parallel QR rendering processes (default: {DEFAULT_WORKERS})",
+    )
+    parser.add_argument(
         "--once", action="store_true",
         help="Display the manifest and all data groups only once; default repeats",
     )
@@ -194,10 +237,12 @@ def main() -> None:
         parser.error(f"File does not exist: {args.file}")
     if args.delay <= 0:
         parser.error("--delay must be greater than zero")
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
     try:
         run_sender(
             args.file, args.chunk_size, args.delay,
-            repeat=not args.once, lanes=args.lanes,
+            repeat=not args.once, lanes=args.lanes, workers=args.workers,
         )
     except ValueError as error:
         parser.error(str(error))
