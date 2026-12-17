@@ -21,6 +21,8 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import android.util.Size
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import org.json.JSONObject
@@ -41,7 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var saveButton: Button
     private lateinit var cameraExecutor: ExecutorService
-    private val scanner = BarcodeScanning.getClient()
+    private val scanner = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
     private val lock = Any()
 
     private var transferId: String? = null
@@ -123,7 +125,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val hint = TextView(this).apply {
-            text = "Keep the sender QR window visible. For reliable scanning use --chunk-size 250 --delay 0.30."
+            text = "Supports 1, 2, or 4 QR codes per sender image. For best reliability, start with one large QR and sender delay 0.50s. Keep every code fully visible, hold steady, and avoid glare. Multi-QR modes need a sharp, close view."
             textSize = 12f
             setTextColor(0xFF9EADBD.toInt())
             gravity = Gravity.CENTER
@@ -148,6 +150,7 @@ class MainActivity : AppCompatActivity() {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
             val analysis = ImageAnalysis.Builder()
+                .setTargetResolution(Size(1280, 720))
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analysis.setAnalyzer(cameraExecutor) { proxy ->
@@ -158,8 +161,13 @@ class MainActivity : AppCompatActivity() {
                     val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
                     scanner.process(image)
                         .addOnSuccessListener { codes ->
-                            codes.firstOrNull { it.format == Barcode.FORMAT_QR_CODE }
-                                ?.rawValue?.let { acceptPayload(it) }
+                            // QR-only scanning reduces detector work. Handle every result so
+                            // the optional experimental multi-lane mode still works.
+                            codes.asSequence()
+                                .filter { it.format == Barcode.FORMAT_QR_CODE }
+                                .mapNotNull { it.rawValue }
+                                .distinct()
+                                .forEach { acceptPayload(it) }
                         }
                         .addOnFailureListener { /* Ignore an unreadable frame and keep scanning. */ }
                         .addOnCompleteListener { proxy.close() }
