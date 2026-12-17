@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Transmit a file as animated QR codes (display only; no network radios used)."""
+"""Transmit files as animated QR codes (display only; no network radios used).
+
+The fast optical mode displays four independent data QR codes at once in a
+2x2 grid. The Android receiver must scan all QR codes visible in each camera
+frame. The wire format remains compatible with the original receiver.
+"""
 
 from __future__ import annotations
 
@@ -14,16 +19,17 @@ from pathlib import Path
 import cv2
 import numpy as np
 import qrcode
+from PIL import Image
 
-# Tune these values for display size, camera focus, and transfer speed.
-CHUNK_SIZE = 700
-FRAME_DELAY = 0.12  # Seconds per QR frame; increase if the camera misses frames.
-QR_BOX_SIZE = 8
+# Four simultaneous QR lanes increase payload per camera image.
+DEFAULT_CHUNK_SIZE = 2700
+DEFAULT_FRAME_DELAY = 0.04
+DEFAULT_LANES = 4
 QR_BORDER = 3
+GRID_CELL = 560
 
 
 def sha256_file(path: Path) -> str:
-    """Return the SHA-256 digest without loading the entire file into memory."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -32,11 +38,10 @@ def sha256_file(path: Path) -> str:
 
 
 def make_transfer_frames(
-    path: Path, chunk_size: int = CHUNK_SIZE
+    path: Path, chunk_size: int = DEFAULT_CHUNK_SIZE
 ) -> tuple[str, str, list[str]]:
-    """Build a manifest and CRC-protected data frames for one file."""
-    if chunk_size < 100:
-        raise ValueError("CHUNK_SIZE must be at least 100 characters.")
+    if not 100 <= chunk_size <= 2850:
+        raise ValueError("Chunk size must be between 100 and 2850 characters.")
 
     original_hash = sha256_file(path)
     compressed = zlib.compress(path.read_bytes(), level=6)
@@ -62,52 +67,77 @@ def make_transfer_frames(
     frames = []
     for index, chunk in enumerate(chunks):
         crc = zlib.crc32(chunk.encode("ascii")) & 0xFFFFFFFF
-        # Wire format: index|total|file_id|crc32|chunk (zero-based index).
         frames.append(f"{index}|{total}|{file_id}|{crc:08x}|{chunk}")
     return manifest, file_id, frames
 
 
-def show_qr(payload: str, window_title: str) -> None:
-    """Render one QR code in an OpenCV window."""
+def qr_image(payload: str, size: int) -> Image.Image:
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=QR_BOX_SIZE,
+        box_size=3,
         border=QR_BORDER,
     )
     qr.add_data(payload)
     qr.make(fit=True)
     image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    if image.width > size or image.height > size:
+        image.thumbnail((size, size), Image.Resampling.NEAREST)
+    canvas = Image.new("RGB", (size, size), "white")
+    canvas.paste(image, ((size - image.width) // 2, (size - image.height) // 2))
+    return canvas
+
+
+def show_manifest(payload: str, window_title: str) -> None:
+    image = qr_image(payload, 900)
     frame = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
     cv2.imshow(window_title, frame)
 
 
-def run_sender(path: Path, chunk_size: int, delay: float, repeat: bool) -> None:
+def show_qr_group(payloads: list[str], window_title: str) -> None:
+    """Render up to four independent QR payloads into one camera image."""
+    canvas = Image.new("RGB", (GRID_CELL * 2, GRID_CELL * 2), "white")
+    for lane, payload in enumerate(payloads):
+        tile = qr_image(payload, GRID_CELL)
+        x = (lane % 2) * GRID_CELL
+        y = (lane // 2) * GRID_CELL
+        canvas.paste(tile, (x, y))
+    frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+    cv2.imshow(window_title, frame)
+
+
+def run_sender(
+    path: Path, chunk_size: int, delay: float, repeat: bool, lanes: int
+) -> None:
     manifest, file_id, frames = make_transfer_frames(path, chunk_size)
+    groups = [frames[i:i + lanes] for i in range(0, len(frames), lanes)]
+    payload_per_image = chunk_size * lanes
     print(f"File: {path.name}")
     print(f"Size: {path.stat().st_size:,} bytes")
     print(f"SHA-256: {sha256_file(path)}")
-    print(f"Transfer ID: {file_id} | Data frames: {len(frames)}")
-    print("Point the receiver camera at this display. Press Q or ESC to stop.")
+    print(f"Transfer ID: {file_id}")
+    print(f"Data QR codes: {len(frames):,} | Display images: {len(groups):,}")
+    print(f"Payload capacity per data image: up to {payload_per_image:,} Base64 characters")
+    print(f"Configured display interval: {delay:.3f}s")
+    print("Point the Android receiver at the entire QR grid. Press Q or ESC to stop.")
 
-    window = "Optical File Transfer - Sender"
-    display_counter = 0
+    window = "Optical File Transfer - High Speed"
+    image_number = 0
     try:
         while True:
-            # Repeat the manifest so a receiver joining late can synchronize.
-            show_qr(manifest, window)
-            display_counter += 1
-            cv2.setWindowTitle(window, f"Sender | manifest | frame {display_counter}")
+            show_manifest(manifest, window)
+            image_number += 1
+            cv2.setWindowTitle(window, f"Optical sender | manifest | image {image_number}")
             key = cv2.waitKey(max(1, int(delay * 1000))) & 0xFF
             if key in (ord("q"), 27):
                 break
 
-            for index, payload in enumerate(frames, start=1):
-                show_qr(payload, window)
-                display_counter += 1
+            for group_index, group in enumerate(groups, start=1):
+                show_qr_group(group, window)
+                image_number += 1
                 cv2.setWindowTitle(
                     window,
-                    f"Sender | data {index}/{len(frames)} | frame {display_counter}",
+                    f"Optical sender | group {group_index}/{len(groups)} | image {image_number}",
                 )
                 key = cv2.waitKey(max(1, int(delay * 1000))) & 0xFF
                 if key in (ord("q"), 27):
@@ -121,18 +151,28 @@ def run_sender(path: Path, chunk_size: int, delay: float, repeat: bool) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Send a file through animated QR codes.")
+    parser = argparse.ArgumentParser(
+        description="Send a file through a multi-QR optical screen-to-camera link."
+    )
     parser.add_argument("file", type=Path, help="File to transmit")
-    parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE)
-    parser.add_argument("--delay", type=float, default=FRAME_DELAY, help="Seconds per QR frame")
-    parser.add_argument("--once", action="store_true", help="Display the transfer only once")
+    parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
+    parser.add_argument("--delay", type=float, default=DEFAULT_FRAME_DELAY,
+                        help="Seconds per displayed QR grid")
+    parser.add_argument("--lanes", type=int, choices=(1, 4), default=DEFAULT_LANES,
+                        help="Simultaneous QR codes per camera image (1 or 4)")
+    parser.add_argument("--once", action="store_true",
+                        help="Display the transfer only once; default repeats")
     args = parser.parse_args()
 
     if not args.file.is_file():
         parser.error(f"File does not exist: {args.file}")
     if args.delay <= 0:
         parser.error("--delay must be greater than zero")
-    run_sender(args.file, args.chunk_size, args.delay, repeat=not args.once)
+    try:
+        run_sender(args.file, args.chunk_size, args.delay, repeat=not args.once,
+                   lanes=args.lanes)
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":
