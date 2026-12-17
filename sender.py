@@ -22,7 +22,7 @@ from PIL import Image
 # QR Version 40 / error correction L supports up to 2,953 bytes in byte mode.
 # Leave room for the frame header; the Base64 data chunk is capped at 2,850.
 DEFAULT_CHUNK_SIZE = 700
-DEFAULT_FRAME_DELAY = 0.25
+DEFAULT_FRAME_DELAY = 0.15
 DEFAULT_LANES = 1
 QR_BORDER = 4
 
@@ -82,32 +82,34 @@ def qr_image(payload: str, box_size: int = 8) -> Image.Image:
     return image
 
 
-def show_qr_group(payloads: list[str], window_title: str, lanes: int) -> None:
-    """Render 1 large QR, 2 side-by-side QRs, or a 2x2 grid."""
+def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
+    """Render QR image pixels once; repeat cycles only display cached frames."""
     if len(payloads) == 1:
         canvas = qr_image(payloads[0], box_size=8)
     elif lanes == 2:
         cell = 800
         canvas = Image.new("RGB", (cell * 2, cell), "white")
         for lane, payload in enumerate(payloads):
-            canvas.paste(qr_image(payload, box_size=4).resize((cell, cell), Image.Resampling.NEAREST), (lane * cell, 0))
+            qr = qr_image(payload, box_size=4).resize((cell, cell), Image.Resampling.NEAREST)
+            canvas.paste(qr, (lane * cell, 0))
     else:
         cell = 520
         canvas = Image.new("RGB", (cell * 2, cell * 2), "white")
         for lane, payload in enumerate(payloads):
             x = (lane % 2) * cell
             y = (lane // 2) * cell
-            canvas.paste(qr_image(payload, box_size=3).resize((cell, cell), Image.Resampling.NEAREST), (x, y))
-
-    frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
-    cv2.imshow(window_title, frame)
-
+            qr = qr_image(payload, box_size=3).resize((cell, cell), Image.Resampling.NEAREST)
+            canvas.paste(qr, (x, y))
+    return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
 
 def run_sender(
     path: Path, chunk_size: int, delay: float, repeat: bool, lanes: int
 ) -> None:
     manifest, file_id, frames = make_transfer_frames(path, chunk_size)
     groups = [frames[i:i + lanes] for i in range(0, len(frames), lanes)]
+    # Pre-render QR pixels once; do not spend each display interval encoding QR images.
+    manifest_image = render_qr_group([manifest], lanes)
+    group_images = [render_qr_group(group, lanes) for group in groups]
     print(f"File: {path.name}")
     print(f"Size: {path.stat().st_size:,} bytes")
     print(f"SHA-256: {sha256_file(path)}")
@@ -115,6 +117,7 @@ def run_sender(
     print(f"Data QR frames: {len(frames):,} | Display images per cycle: {len(groups):,}")
     print(f"QR mode: {lanes} lane(s) | Up to {chunk_size:,} Base64 characters per QR")
     print(f"Requested hold time: {delay:.2f}s per image")
+    print("QR frames are pre-rendered for faster repeat cycles.")
     print("Point the Android receiver at the screen and keep the full QR area visible.")
     print("Press Q or ESC to stop. Default repeats the cycle to recover missed frames.")
 
@@ -123,15 +126,15 @@ def run_sender(
     wait_ms = max(1, int(delay * 1000))
     try:
         while True:
-            show_qr_group([manifest], window, lanes)
+            cv2.imshow(window, manifest_image)
             image_number += 1
             cv2.setWindowTitle(window, f"Optical sender | manifest | image {image_number}")
             key = cv2.waitKey(wait_ms) & 0xFF
             if key in (ord("q"), 27):
                 break
 
-            for group_index, group in enumerate(groups, start=1):
-                show_qr_group(group, window, lanes)
+            for group_index, group_image in enumerate(group_images, start=1):
+                cv2.imshow(window, group_image)
                 image_number += 1
                 cv2.setWindowTitle(
                     window,
