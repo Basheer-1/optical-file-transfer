@@ -17,7 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import qrcode
+import zxingcpp
 from PIL import Image
 
 DEFAULT_CHUNK_SIZE = 700
@@ -25,7 +25,6 @@ DEFAULT_FRAME_DELAY = 0.15
 DEFAULT_LANES = 1
 DEFAULT_WORKERS = min(4, os.cpu_count() or 1)
 COMPRESSION_LEVEL = 1
-QR_BORDER = 4
 READ_BLOCK_SIZE = 1024 * 1024
 
 
@@ -72,42 +71,29 @@ def make_transfer_frames(
     return manifest, file_id, frames, original_hash
 
 
-def qr_version_for(payload: str) -> int:
-    """Calculate the required QR version once instead of fitting every frame."""
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        border=QR_BORDER,
+def _native_qr_image(payload: str, scale: int) -> Image.Image:
+    """Encode QR in native C++ (ZXing-C++) rather than Python matrix loops."""
+    barcode = zxingcpp.create_barcode(
+        payload,
+        zxingcpp.BarcodeFormat.QRCode,
+        ec_level="L",
     )
-    qr.add_data(payload, optimize=0)
-    qr.make(fit=True)
-    return qr.version
+    pixels = barcode.to_image(scale=scale, add_quiet_zones=True)
+    return Image.fromarray(np.asarray(pixels)).convert("RGB")
 
 
-def _qr_image(payload: str, version: int, box_size: int) -> Image.Image:
-    qr = qrcode.QRCode(
-        version=version,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=box_size,
-        border=QR_BORDER,
-    )
-    qr.add_data(payload, optimize=0)
-    qr.make(fit=False)
-    return qr.make_image(fill_color="black", back_color="white").convert("RGB")
-
-
-def _render_group_file(task: tuple[tuple[str, ...], int, int, str]) -> float:
+def _render_group_file(task: tuple[tuple[str, ...], int, str]) -> float:
     """Worker: render one display image and write it to the temporary PNG cache."""
-    payloads, lanes, version, output_path = task
+    payloads, lanes, output_path = task
     started = time.perf_counter()
 
     if len(payloads) == 1:
-        canvas = _qr_image(payloads[0], version, box_size=8)
+        canvas = _native_qr_image(payloads[0], scale=8)
     elif lanes == 2:
         cell = 800
         canvas = Image.new("RGB", (cell * 2, cell), "white")
         for lane, payload in enumerate(payloads):
-            qr = _qr_image(payload, version, box_size=4).resize(
+            qr = _native_qr_image(payload, scale=4).resize(
                 (cell, cell), Image.Resampling.NEAREST
             )
             canvas.paste(qr, (lane * cell, 0))
@@ -117,7 +103,7 @@ def _render_group_file(task: tuple[tuple[str, ...], int, int, str]) -> float:
         for lane, payload in enumerate(payloads):
             x = (lane % 2) * cell
             y = (lane // 2) * cell
-            qr = _qr_image(payload, version, box_size=3).resize(
+            qr = _native_qr_image(payload, scale=3).resize(
                 (cell, cell), Image.Resampling.NEAREST
             )
             canvas.paste(qr, (x, y))
@@ -135,11 +121,6 @@ def run_sender(
     encoding_done = time.perf_counter()
 
     groups = [frames[i:i + lanes] for i in range(0, len(frames), lanes)]
-    # All normal data frames have the same payload length. Use the longest frame
-    # to determine one QR version, then reuse it for every data QR.
-    data_version = qr_version_for(max(frames, key=len))
-    manifest_version = qr_version_for(manifest)
-
     print(f"File: {path.name}")
     print(f"Size: {path.stat().st_size:,} bytes")
     print(f"SHA-256: {original_hash}")
@@ -148,22 +129,22 @@ def run_sender(
     print(f"QR mode: {lanes} lane(s) | Up to {chunk_size:,} Base64 characters per QR")
     print(f"Compression: zlib level {COMPRESSION_LEVEL} (fast mode)")
     print(f"File read + hash + compression + framing: {encoding_done - preparation_start:.2f}s")
-    print(f"QR rendering workers: {workers}")
+    print(f"QR engine: ZXing-C++ native encoder | Rendering workers: {workers}")
     print("Rendering all QR images before starting playback...")
 
     render_start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="optqr-cache-") as cache_dir:
         cache_path = Path(cache_dir)
         manifest_path = cache_path / "manifest.png"
-        _render_group_file(((manifest,), 1, manifest_version, str(manifest_path)))
+        _render_group_file(((manifest,), 1, str(manifest_path)))
 
         tasks = (
-            (tuple(group), lanes, data_version, str(cache_path / f"frame-{i:08d}.png"))
+            (tuple(group), lanes, str(cache_path / f"frame-{i:08d}.png"))
             for i, group in enumerate(groups)
         )
         completed = 0
         with ProcessPoolExecutor(max_workers=workers) as pool:
-            for _elapsed in pool.map(_render_group_file, tasks, chunksize=8):
+            for _elapsed in pool.map(_render_group_file, tasks, chunksize=16):
                 completed += 1
                 if completed % 250 == 0 or completed == len(groups):
                     print(f"Rendered {completed:,}/{len(groups):,} display images...", flush=True)
