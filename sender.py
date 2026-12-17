@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import json
+import time
 import uuid
 import zlib
 from pathlib import Path
@@ -19,29 +20,34 @@ import numpy as np
 import qrcode
 from PIL import Image
 
-# Moderate chunk size keeps QR modules easy for phone cameras to decode.
+# Favor fast preparation while keeping the existing QR payload profile.
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_FRAME_DELAY = 0.15
 DEFAULT_LANES = 1
+COMPRESSION_LEVEL = 1
 QR_BORDER = 4
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+READ_BLOCK_SIZE = 1024 * 1024
 
 
 def make_transfer_frames(
     path: Path, chunk_size: int = DEFAULT_CHUNK_SIZE
-) -> tuple[str, str, list[str]]:
+) -> tuple[str, str, list[str], str]:
+    """Hash and compress in one file pass, then build the optical frames."""
     if not 100 <= chunk_size <= 2850:
         raise ValueError("Chunk size must be between 100 and 2850 characters.")
 
-    original_hash = sha256_file(path)
-    compressed = zlib.compress(path.read_bytes(), level=6)
+    digest = hashlib.sha256()
+    compressor = zlib.compressobj(level=COMPRESSION_LEVEL)
+    compressed_parts = []
+
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(READ_BLOCK_SIZE), b""):
+            digest.update(block)
+            compressed_parts.append(compressor.compress(block))
+    compressed_parts.append(compressor.flush())
+
+    original_hash = digest.hexdigest()
+    compressed = b"".join(compressed_parts)
     encoded = base64.b64encode(compressed).decode("ascii")
     chunks = [encoded[i:i + chunk_size] for i in range(0, len(encoded), chunk_size)]
     if not chunks:
@@ -65,7 +71,7 @@ def make_transfer_frames(
     for index, chunk in enumerate(chunks):
         crc = zlib.crc32(chunk.encode("ascii")) & 0xFFFFFFFF
         frames.append(f"{index}|{total}|{file_id}|{crc:08x}|{chunk}")
-    return manifest, file_id, frames
+    return manifest, file_id, frames, original_hash
 
 
 def qr_image(payload: str, box_size: int = 8) -> Image.Image:
@@ -75,10 +81,10 @@ def qr_image(payload: str, box_size: int = 8) -> Image.Image:
         box_size=box_size,
         border=QR_BORDER,
     )
-    qr.add_data(payload)
+    # Payloads are already a single ASCII stream; skip QR's extra segmentation search.
+    qr.add_data(payload, optimize=0)
     qr.make(fit=True)
-    image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    return image
+    return qr.make_image(fill_color="black", back_color="white").convert("RGB")
 
 
 def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
@@ -105,17 +111,26 @@ def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
 def run_sender(
     path: Path, chunk_size: int, delay: float, repeat: bool, lanes: int
 ) -> None:
-    manifest, file_id, frames = make_transfer_frames(path, chunk_size)
+    preparation_start = time.perf_counter()
+    manifest, file_id, frames, original_hash = make_transfer_frames(path, chunk_size)
+    encoding_done = time.perf_counter()
+
     groups = [frames[i:i + lanes] for i in range(0, len(frames), lanes)]
     # Pre-render QR pixels once; do not spend each display interval encoding QR images.
     manifest_image = render_qr_group([manifest], lanes)
     group_images = [render_qr_group(group, lanes) for group in groups]
+    rendering_done = time.perf_counter()
+
     print(f"File: {path.name}")
     print(f"Size: {path.stat().st_size:,} bytes")
-    print(f"SHA-256: {sha256_file(path)}")
+    print(f"SHA-256: {original_hash}")
     print(f"Transfer ID: {file_id}")
     print(f"Data QR frames: {len(frames):,} | Display images per cycle: {len(groups):,}")
     print(f"QR mode: {lanes} lane(s) | Up to {chunk_size:,} Base64 characters per QR")
+    print(f"Compression: zlib level {COMPRESSION_LEVEL} (fast mode)")
+    print(f"File read + hash + compression + framing: {encoding_done - preparation_start:.2f}s")
+    print(f"QR rendering: {rendering_done - encoding_done:.2f}s")
+    print(f"Total preparation: {rendering_done - preparation_start:.2f}s")
     print(f"Requested hold time: {delay:.2f}s per image")
     print("QR frames are pre-rendered for faster repeat cycles.")
     print("Point the Android receiver at the screen and keep the full QR area visible.")
