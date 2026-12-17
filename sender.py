@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import tempfile
+import tkinter as tk
 import time
 import uuid
 import zlib
@@ -155,6 +156,27 @@ def run_sender(
         print("Press Q or ESC to stop. Default repeats the sequence to recover missed frames.")
 
         window = "Optical File Transfer"
+        cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+        # Keep the QR window at a usable size and request a centered position.
+        # Tk reports the desktop dimensions; OpenCV's moveWindow is honored by
+        # X11/most desktop backends (Wayland compositors may override it).
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            screen_width = root.winfo_screenwidth()
+            screen_height = root.winfo_screenheight()
+            root.destroy()
+            window_width = min(1100, max(720, screen_width - 80))
+            window_height = min(900, max(600, screen_height - 100))
+            cv2.resizeWindow(window, window_width, window_height)
+            cv2.moveWindow(
+                window,
+                max(0, (screen_width - window_width) // 2),
+                max(0, (screen_height - window_height) // 2),
+            )
+        except tk.TclError:
+            # Fall back to OpenCV's normal window sizing if Tk is unavailable.
+            cv2.resizeWindow(window, 1000, 800)
         image_number = 0
         wait_ms = max(1, int(delay * 1000))
         try:
