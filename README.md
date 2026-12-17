@@ -5,7 +5,7 @@ A two-part, offline Python CLI utility that transfers files between nearby devic
 ## How it works
 
 1. `sender.py` reads a local file and calculates its SHA-256 digest.
-2. The file is compressed with `zlib`, Base64-encoded, and split into QR-sized chunks.
+2. The sender reads the file once while calculating SHA-256 and compressing with fast zlib level 1, then Base64-encodes it and splits it into QR-sized chunks.
 3. Each data QR frame uses `index|total|file_id|crc32|chunk`.
 4. A JSON manifest frame carries the original filename and SHA-256 digest.
 5. The Android receiver scans QR codes, validates CRC32, ignores duplicates, and shows progress.
@@ -44,7 +44,7 @@ Verified desktop-receiver files are saved to `./received/` by default.
 
 ## Sender options
 
-The sender supports **1, 2, or 4 QR codes per displayed image**. The recommended reliable profile uses one large QR per image, 700 Base64 characters per QR, native (unscaled) QR rendering, and a 0.15-second hold. QR images are pre-rendered once before the animation starts, reducing sender-side work between frames. This is intentionally less dense than the experimental high-capacity profile so a phone camera can decode it more consistently.
+The sender supports **1, 2, or 4 QR codes per displayed image**. The recommended reliable profile uses one large QR per image, 700 Base64 characters per QR, native (unscaled) QR rendering, and a 0.15-second hold. Sender preparation uses a single file pass, fast zlib level 1 compression, and pre-renders QR images once before animation. Startup output reports file preparation and QR-rendering times separately. This is intentionally less dense than the experimental high-capacity profile so a phone camera can decode it more consistently.
 
 ```bash
 # One large QR — best compatibility, maximum QR size
