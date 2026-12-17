@@ -44,11 +44,11 @@ Verified desktop-receiver files are saved to `./received/` by default.
 
 ## Sender options
 
-The sender supports **1, 2, or 4 QR codes per displayed image**. The recommended reliable profile uses one large QR per image, 700 Base64 characters per QR, native (unscaled) QR rendering, and a 0.25-second hold. This is intentionally less dense than the experimental high-capacity profile so a phone camera can decode it more consistently.
+The sender supports **1, 2, or 4 QR codes per displayed image**. The recommended reliable profile uses one large QR per image, 700 Base64 characters per QR, native (unscaled) QR rendering, and a 0.15-second hold. QR images are pre-rendered once before the animation starts, reducing sender-side work between frames. This is intentionally less dense than the experimental high-capacity profile so a phone camera can decode it more consistently.
 
 ```bash
 # One large QR — best compatibility, maximum QR size
-python sender.py ./file.pdf --lanes 1 --chunk-size 700 --delay 0.25
+python sender.py ./file.pdf --lanes 1 --chunk-size 700 --delay 0.15
 
 # Two QR codes side-by-side — intermediate throughput
 python sender.py ./file.pdf --lanes 2 --chunk-size 700 --delay 0.25
@@ -61,7 +61,7 @@ Options:
 
 - `--lanes 1|2|4`: number of independent QR codes displayed at the same time.
 - `--chunk-size 100–2850`: Base64 characters in each QR. Larger chunks mean fewer images but denser QR patterns. Default is 700; increase gradually only after testing scan reliability.
-- `--delay SECONDS`: how long each image stays on screen. Default is 0.25 seconds. If any frames are missed, increase to `0.30` or `0.40`; only lower it after confirming every frame is captured.
+- `--delay SECONDS`: how long each image stays on screen. Default is 0.15 seconds. If any frames are missed, increase to `0.18` or `0.22`; only lower it after confirming every frame is captured.
 - `--once`: display the manifest and data frames only once. By default the sender repeats the sequence so missed frames can be recovered.
 
 The 2- and 4-lane modes are experimental and are not recommended when reliability matters. Start with one QR per image. Multi-lane mode makes each QR physically smaller and harder for the camera to decode.
