@@ -21,8 +21,8 @@ from PIL import Image
 
 # QR Version 40 / error correction L supports up to 2,953 bytes in byte mode.
 # Leave room for the frame header; the Base64 data chunk is capped at 2,850.
-DEFAULT_CHUNK_SIZE = 2850
-DEFAULT_FRAME_DELAY = 0.50
+DEFAULT_CHUNK_SIZE = 700
+DEFAULT_FRAME_DELAY = 0.25
 DEFAULT_LANES = 1
 QR_BORDER = 4
 
@@ -69,40 +69,35 @@ def make_transfer_frames(
     return manifest, file_id, frames
 
 
-def qr_image(payload: str, size: int) -> Image.Image:
+def qr_image(payload: str, box_size: int = 8) -> Image.Image:
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=4,
+        box_size=box_size,
         border=QR_BORDER,
     )
     qr.add_data(payload)
     qr.make(fit=True)
     image = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    if image.width > size or image.height > size:
-        image = image.resize((size, size), Image.Resampling.NEAREST)
-    canvas = Image.new("RGB", (size, size), "white")
-    canvas.paste(image, ((size - image.width) // 2, (size - image.height) // 2))
-    return canvas
+    return image
 
 
 def show_qr_group(payloads: list[str], window_title: str, lanes: int) -> None:
     """Render 1 large QR, 2 side-by-side QRs, or a 2x2 grid."""
     if len(payloads) == 1:
-        cell = 1000
-        canvas = qr_image(payloads[0], cell)
+        canvas = qr_image(payloads[0], box_size=8)
     elif lanes == 2:
         cell = 800
         canvas = Image.new("RGB", (cell * 2, cell), "white")
         for lane, payload in enumerate(payloads):
-            canvas.paste(qr_image(payload, cell), (lane * cell, 0))
+            canvas.paste(qr_image(payload, box_size=4).resize((cell, cell), Image.Resampling.NEAREST), (lane * cell, 0))
     else:
         cell = 520
         canvas = Image.new("RGB", (cell * 2, cell * 2), "white")
         for lane, payload in enumerate(payloads):
             x = (lane % 2) * cell
             y = (lane // 2) * cell
-            canvas.paste(qr_image(payload, cell), (x, y))
+            canvas.paste(qr_image(payload, box_size=3).resize((cell, cell), Image.Resampling.NEAREST), (x, y))
 
     frame = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
     cv2.imshow(window_title, frame)
@@ -160,11 +155,11 @@ def main() -> None:
     parser.add_argument("file", type=Path, help="File to transmit")
     parser.add_argument(
         "--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE,
-        help="Base64 characters per QR (100–2850; default: 2850)",
+        help="Base64 characters per QR (100–2850; default: 700; lower is easier to scan)",
     )
     parser.add_argument(
         "--delay", type=float, default=DEFAULT_FRAME_DELAY,
-        help="Seconds to hold each displayed image (default: 0.50)",
+        help="Seconds to hold each displayed image (default: 0.25)",
     )
     parser.add_argument(
         "--lanes", type=int, choices=(1, 2, 4), default=DEFAULT_LANES,
