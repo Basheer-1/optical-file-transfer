@@ -24,7 +24,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-On Windows activate with `.venv\\Scripts\\activate`.
+On Fish (the default shell on many CachyOS setups), activate with `source .venv/bin/activate.fish`. On Windows activate with `.venv\\Scripts\\activate`.
 
 ## Usage
 
@@ -64,6 +64,24 @@ Use `--camera 1` for another camera device.
 ## Tuning
 
 Start around `CHUNK_SIZE = 500–700` and `FRAME_DELAY = 0.2–0.4`. Reduce chunk size for dense QR codes; increase delay if frames are missed. Keep the sender display bright and avoid glare.
+
+## Android phone receiver
+
+A native Android receiver is available in `android-receiver/`. It uses CameraX for the live camera preview and the bundled ML Kit barcode scanner to read the same manifest and data-frame format as the Python sender.
+
+1. Open the `android-receiver` folder in Android Studio.
+2. Let Gradle sync, then connect an Android phone with USB debugging enabled (or use an Android emulator with a camera).
+3. Select the `app` run configuration and press **Run**.
+4. Grant camera permission and point the phone at the sender's QR window.
+5. When all frames arrive and SHA-256 verification passes, tap **Save verified file** and choose a destination in the Android file picker.
+
+For phone-camera transfers, start with smaller, slower QR frames:
+
+```bash
+python sender.py ./path/to/file.pdf --chunk-size 250 --delay 0.30
+```
+
+The app uses Android's Storage Access Framework, so it does not need broad storage permission. The app source is provided; a prebuilt APK is not included yet. Build and install it from Android Studio.
 
 ## Security and limitations
 
