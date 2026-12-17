@@ -95,7 +95,10 @@ def show_manifest(payload: str, window_title: str) -> None:
 
 
 def show_qr_group(payloads: list[str], window_title: str) -> None:
-    """Render up to four independent QR payloads into one camera image."""
+    """Render one large QR or up to four independent QR payloads in a grid."""
+    if len(payloads) == 1:
+        show_manifest(payloads[0], window_title)
+        return
     canvas = Image.new("RGB", (GRID_CELL * 2, GRID_CELL * 2), "white")
     for lane, payload in enumerate(payloads):
         tile = qr_image(payload, GRID_CELL)
