@@ -42,16 +42,33 @@ python receiver.py
 
 Verified files are saved to `./received/` by default.
 
-### Sender options
+### High-speed Android optical mode
+
+The high-speed sender displays **four independent QR codes in a 2x2 grid**. Each camera image can therefore deliver up to four chunks. The Android receiver processes every QR code decoded from each camera image. The underlying manifest, CRC32, and SHA-256 checks remain unchanged.
 
 ```bash
-python sender.py ./file.pdf --chunk-size 700 --delay 0.12
-python sender.py ./file.pdf --once
+python sender.py ./file.pdf
 ```
 
-- `--chunk-size`: Base64 characters per data frame. Smaller values make QR codes easier to scan but require more frames.
-- `--delay`: Seconds per frame. Increase if the camera misses frames.
-- `--once`: Display manifest and data frames once; by default the transfer repeats.
+Default experimental settings are 2,700 Base64 characters per QR, four simultaneous QR lanes, and a 40 ms requested display interval:
+
+```bash
+python sender.py ./file.pdf --chunk-size 2700 --lanes 4 --delay 0.04
+```
+
+If scanning is unreliable, try a slower/more forgiving setup:
+
+```bash
+python sender.py ./file.pdf --chunk-size 1400 --lanes 4 --delay 0.10
+python sender.py ./file.pdf --chunk-size 700 --lanes 1 --delay 0.12
+```
+
+- `--chunk-size`: Base64 characters in each QR. Larger chunks reduce the number of displayed images but make each QR denser. Valid range: 100–2850.
+- `--lanes`: `4` displays a 2x2 QR grid; `1` displays one larger QR per image.
+- `--delay`: Requested seconds per displayed image. Actual speed is limited by QR rendering, display refresh, camera frame rate, focus, and ML Kit decoding.
+- `--once`: Display the manifest and all data groups once; by default the transfer repeats to recover missed frames.
+
+The 4-lane mode is experimental. A 10 MB / 45–60 second transfer is a performance target, **not a guaranteed or yet device-verified result**. Test with the phone close enough to read all four QR codes sharply, keep the complete 2x2 grid in view, maximize screen brightness, and avoid glare. The existing desktop `receiver.py` is still a single-QR receiver; use the Android app for 4-lane mode.
 
 ### Receiver options
 
@@ -75,11 +92,7 @@ A native Android receiver is available in `android-receiver/`. It uses CameraX f
 4. Grant camera permission and point the phone at the sender's QR window.
 5. When all frames arrive and SHA-256 verification passes, tap **Save verified file** and choose a destination in the Android file picker.
 
-For phone-camera transfers, start with smaller, slower QR frames:
-
-```bash
-python sender.py ./path/to/file.pdf --chunk-size 250 --delay 0.30
-```
+For the new four-lane high-speed mode, use the default sender command shown above. The Android app scans all QR codes in the 2x2 grid. If your camera cannot reliably decode the dense grid, reduce `--chunk-size` or increase `--delay`.
 
 The app uses Android's Storage Access Framework, so it does not need broad storage permission. The app source is provided; a prebuilt APK is not included yet. Build and install it from Android Studio.
 
