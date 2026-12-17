@@ -61,7 +61,7 @@ Options:
 
 - `--lanes 1|2|4`: number of independent QR codes displayed at the same time.
 - `--chunk-size 100–2850`: Base64 characters in each QR. Larger chunks mean fewer images but denser QR patterns. Default is 700; increase gradually only after testing scan reliability.
-- `--delay SECONDS`: how long each image stays on screen. Default is 0.50 seconds. If your camera needs more time, try `0.70` or `1.00`; if scanning is reliable and you want more speed, try `0.30`.
+- `--delay SECONDS`: how long each image stays on screen. Default is 0.25 seconds. If any frames are missed, increase to `0.30` or `0.40`; only lower it after confirming every frame is captured.
 - `--once`: display the manifest and data frames only once. By default the sender repeats the sequence so missed frames can be recovered.
 
 The 2- and 4-lane modes are experimental and are not recommended when reliability matters. Start with one QR per image. Multi-lane mode makes each QR physically smaller and harder for the camera to decode.
