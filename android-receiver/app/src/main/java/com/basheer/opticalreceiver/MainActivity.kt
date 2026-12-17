@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val hint = TextView(this).apply {
-            text = "Reliable mode: scan one large QR at a time. Keep the complete code visible, hold steady, and avoid glare. If scanning pauses, increase sender delay to 0.18–0.25 seconds."
+            text = "Supports 1, 2, or 4 QR codes per sender image. For best reliability, start with one large QR and sender delay 0.50s. Keep every code fully visible, hold steady, and avoid glare. Multi-QR modes need a sharp, close view."
             textSize = 12f
             setTextColor(0xFF9EADBD.toInt())
             gravity = Gravity.CENTER
