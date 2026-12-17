@@ -22,11 +22,11 @@ import qrcode
 from PIL import Image
 
 # Four simultaneous QR lanes increase payload per camera image.
-DEFAULT_CHUNK_SIZE = 2700
-DEFAULT_FRAME_DELAY = 0.04
-DEFAULT_LANES = 4
+DEFAULT_CHUNK_SIZE = 1000
+DEFAULT_FRAME_DELAY = 0.12
+DEFAULT_LANES = 1
 QR_BORDER = 3
-GRID_CELL = 500
+GRID_CELL = 900
 
 
 def sha256_file(path: Path) -> str:
@@ -122,7 +122,7 @@ def run_sender(
     print(f"Data QR codes: {len(frames):,} | Display images: {len(groups):,}")
     print(f"Payload capacity per data image: up to {payload_per_image:,} Base64 characters")
     print(f"Configured display interval: {delay:.3f}s")
-    print("Point the Android receiver at the entire QR grid. Press Q or ESC to stop.")
+    print("Point the Android receiver at the single large QR code. Keep it in focus. Press Q or ESC to stop.")
 
     window = "Optical File Transfer - High Speed"
     image_number = 0
@@ -155,14 +155,14 @@ def run_sender(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Send a file through a multi-QR optical screen-to-camera link."
+        description="Send a file through a reliable screen-to-camera QR optical link."
     )
     parser.add_argument("file", type=Path, help="File to transmit")
     parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE)
     parser.add_argument("--delay", type=float, default=DEFAULT_FRAME_DELAY,
-                        help="Seconds per displayed QR grid")
+                        help="Seconds per displayed QR frame (increase to 0.18-0.25 if scanning drops frames)")
     parser.add_argument("--lanes", type=int, choices=(1, 4), default=DEFAULT_LANES,
-                        help="Simultaneous QR codes per camera image (1 or 4)")
+                        help="QR codes per camera image: 1 is recommended; 4 is experimental")
     parser.add_argument("--once", action="store_true",
                         help="Display the transfer only once; default repeats")
     args = parser.parse_args()
