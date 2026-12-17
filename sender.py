@@ -19,8 +19,7 @@ import numpy as np
 import qrcode
 from PIL import Image
 
-# QR Version 40 / error correction L supports up to 2,953 bytes in byte mode.
-# Leave room for the frame header; the Base64 data chunk is capped at 2,850.
+# Moderate chunk size keeps QR modules easy for phone cameras to decode.
 DEFAULT_CHUNK_SIZE = 700
 DEFAULT_FRAME_DELAY = 0.15
 DEFAULT_LANES = 1
@@ -102,6 +101,7 @@ def render_qr_group(payloads: list[str], lanes: int) -> np.ndarray:
             canvas.paste(qr, (x, y))
     return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
 
+
 def run_sender(
     path: Path, chunk_size: int, delay: float, repeat: bool, lanes: int
 ) -> None:
@@ -162,7 +162,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--delay", type=float, default=DEFAULT_FRAME_DELAY,
-        help="Seconds to hold each displayed image (default: 0.25)",
+        help="Seconds to hold each displayed image (default: 0.15)",
     )
     parser.add_argument(
         "--lanes", type=int, choices=(1, 2, 4), default=DEFAULT_LANES,
