@@ -106,3 +106,12 @@ The app uses Android's Storage Access Framework, so it does not need broad stora
 - Camera/display performance has not been validated across all devices.
 
 No application networking code is used during transfer. Camera access is local and used only to decode displayed QR codes.
+
+
+### Camera compatibility and recommended settings
+
+The recommended default is one large QR code at a time: 1,000 Base64 characters per data frame and a 120 ms requested display interval. This gives each QR substantially more screen area for autofocus and decoding than the experimental 2x2 grid, improving compatibility across mid-range and upper-range Android cameras.
+
+If a phone misses frames, try `--delay 0.18` or `--delay 0.25`. Experimental four-lane mode remains available with `--lanes 4`, but is not the default and is not guaranteed to work on every camera. Keep the complete QR visible, avoid reflections, and let autofocus settle.
+
+The transfer remains strictly optical: sender display to receiver camera. No Wi-Fi, Bluetooth, or internet connection is used for file transfer.
