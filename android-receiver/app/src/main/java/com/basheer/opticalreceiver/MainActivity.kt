@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val hint = TextView(this).apply {
-            text = "Keep the sender QR window visible. For reliable scanning use --chunk-size 250 --delay 0.30."
+            text = "High-speed mode: keep the full 2x2 QR grid visible, hold the phone steady, and avoid glare. If frames are missed, increase sender delay or use --lanes 1."
             textSize = 12f
             setTextColor(0xFF9EADBD.toInt())
             gravity = Gravity.CENTER
@@ -158,8 +158,13 @@ class MainActivity : AppCompatActivity() {
                     val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
                     scanner.process(image)
                         .addOnSuccessListener { codes ->
-                            codes.firstOrNull { it.format == Barcode.FORMAT_QR_CODE }
-                                ?.rawValue?.let { acceptPayload(it) }
+                            // A fast sender frame contains four independent QR codes.
+                            // Process every decoded QR, not just the first one.
+                            codes.asSequence()
+                                .filter { it.format == Barcode.FORMAT_QR_CODE }
+                                .mapNotNull { it.rawValue }
+                                .distinct()
+                                .forEach { acceptPayload(it) }
                         }
                         .addOnFailureListener { /* Ignore an unreadable frame and keep scanning. */ }
                         .addOnCompleteListener { proxy.close() }
